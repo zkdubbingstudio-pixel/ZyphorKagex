@@ -8,6 +8,7 @@
     <style>
         * {
             box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
         }
         html, body {
             margin: 0;
@@ -20,6 +21,7 @@
             overflow: hidden;
             user-select: none;
             -webkit-user-select: none;
+            -webkit-touch-callout: none;
         }
         body {
             display: flex;
@@ -85,7 +87,6 @@
             font-size: 12px;
             font-weight: bold;
             color: #ffcc00;
-            letter-spacing: 0.2px;
         }
         .exit-theater-btn {
             display: none;
@@ -128,7 +129,7 @@
             justify-content: center;
             align-items: center;
             overflow: hidden;
-            transition: filter 0.3s ease;
+            transition: filter 0.2s ease;
         }
         body.theater-mode .player-container {
             position: fixed;
@@ -152,17 +153,29 @@
             max-width: 100vw;
             max-height: 100dvh;
         }
-        #watermark {
+        .watermark-moving {
             position: absolute;
             top: 15px;
             left: 15px;
-            color: rgba(255, 255, 255, 0.18);
+            color: rgba(255, 255, 255, 0.24);
             font-size: 12px;
             font-weight: bold;
             pointer-events: none;
             z-index: 999;
-            transition: all 6s linear;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.7);
+            transition: all 5s linear;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.85);
+            white-space: nowrap;
+        }
+        .watermark-corner {
+            position: absolute;
+            bottom: 42px;
+            right: 12px;
+            color: rgba(255, 204, 0, 0.22);
+            font-size: 11px;
+            font-weight: bold;
+            pointer-events: none;
+            z-index: 998;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.85);
             white-space: nowrap;
         }
         .loading-box, .blocked-box {
@@ -238,7 +251,7 @@
         }
     </style>
 </head>
-<body oncontextmenu="return false;">
+<body oncontextmenu="return false;" ondragstart="return false;" onselectstart="return false;">
 
     <div class="header-bar" id="headerBar">
         <div class="header-left">
@@ -254,9 +267,10 @@
     </div>
 
     <div class="player-container" id="playerContainer">
-        <div id="watermark">ID: Loading...</div>
+        <div id="watermark" class="watermark-moving">ID: Loading...</div>
+        <div id="watermarkCorner" class="watermark-corner">ZK Protected</div>
         <div class="loading-box" id="loadingBox">
-            <p>⏳ Episode load ho raha hai...</p>
+            <p>⏳ Episode verify aur load ho raha hai...</p>
         </div>
     </div>
 
@@ -275,24 +289,33 @@
 
         const initData = tg && typeof tg.initData === 'string' ? tg.initData.trim() : '';
         const tgUserId = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id
-            ? String(tg.initDataUnsafe.user.id)
-            : '';
-        const tgChatId = tg && tg.initDataUnsafe && tg.initDataUnsafe.chat && tg.initDataUnsafe.chat.id
-            ? String(tg.initDataUnsafe.chat.id)
+            ? String(tg.initDataUnsafe.user.id).trim()
             : '';
 
         const urlParams = new URLSearchParams(window.location.search);
-        const token = urlParams.get('token');
-        const queryUserId = urlParams.get('userId') || '';
-        const effectiveUserId = tgUserId || queryUserId || tgChatId;
+        const token = (urlParams.get('token') || '').trim();
+        const queryUserId = (urlParams.get('userId') || '').trim();
 
         const container = document.getElementById('playerContainer');
         const watermark = document.getElementById('watermark');
+        const watermarkCorner = document.getElementById('watermarkCorner');
         const loadingBox = document.getElementById('loadingBox');
         const enterTheaterBtn = document.getElementById('enterTheaterBtn');
         const exitTheaterBtn = document.getElementById('exitTheaterBtn');
         const serverBar = document.getElementById('serverBar');
         const serverButtons = document.getElementById('serverButtons');
+
+        document.addEventListener('keydown', function(e) {
+            const k = (e.key || '').toLowerCase();
+            if (
+                e.key === 'F12' ||
+                (e.ctrlKey && e.shiftKey && ['i', 'j', 'c'].includes(k)) ||
+                (e.ctrlKey && ['u', 's', 'p'].includes(k))
+            ) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        });
 
         function toggleMiniAppFullscreen(enable) {
             if (enable) {
@@ -300,9 +323,7 @@
                 if (tg) {
                     try { tg.expand(); } catch (_) {}
                     try {
-                        if (typeof tg.requestFullscreen === 'function') {
-                            tg.requestFullscreen();
-                        }
+                        if (typeof tg.requestFullscreen === 'function') tg.requestFullscreen();
                     } catch (_) {}
                 }
                 try {
@@ -314,9 +335,7 @@
                 document.body.classList.remove('theater-mode');
                 if (tg) {
                     try {
-                        if (typeof tg.exitFullscreen === 'function') {
-                            tg.exitFullscreen();
-                        }
+                        if (typeof tg.exitFullscreen === 'function') tg.exitFullscreen();
                     } catch (_) {}
                 }
                 try {
@@ -330,13 +349,42 @@
         enterTheaterBtn.addEventListener('click', () => toggleMiniAppFullscreen(true));
         exitTheaterBtn.addEventListener('click', () => toggleMiniAppFullscreen(false));
 
-        document.addEventListener("visibilitychange", function() {
-            if (document.hidden) {
-                container.style.filter = "blur(30px)";
-            } else {
-                container.style.filter = "none";
+        function applyBackgroundBlur(shouldBlur) {
+            container.style.filter = shouldBlur ? "blur(32px)" : "none";
+        }
+
+        document.addEventListener("visibilitychange", () => applyBackgroundBlur(document.hidden));
+        window.addEventListener("blur", () => applyBackgroundBlur(true));
+        window.addEventListener("focus", () => applyBackgroundBlur(false));
+
+        function isTelegramMiniAppEnvironment() {
+            const w = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+            if (!w) return false;
+            const hasInitData = typeof w.initData === "string" && w.initData.trim().length > 0;
+            const hasUnsafeUser = Boolean(w.initDataUnsafe && w.initDataUnsafe.user && w.initDataUnsafe.user.id);
+            const platform = typeof w.platform === "string" ? w.platform.toLowerCase() : "";
+            const isKnownTgPlatform = ["android", "ios", "tdesktop", "macos", "weba", "webk", "unigram"].includes(platform);
+            return hasInitData || (hasUnsafeUser && isKnownTgPlatform);
+        }
+
+        function getTelegramUserIdSafely() {
+            const w = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+            if (!w) return "";
+            if (w.initDataUnsafe && w.initDataUnsafe.user && w.initDataUnsafe.user.id) {
+                return String(w.initDataUnsafe.user.id).trim();
             }
-        });
+            if (typeof w.initData === "string" && w.initData.trim()) {
+                try {
+                    const p = new URLSearchParams(w.initData.trim());
+                    const u = p.get("user");
+                    if (u) {
+                        const parsed = JSON.parse(u);
+                        if (parsed && parsed.id) return String(parsed.id).trim();
+                    }
+                } catch (_) {}
+            }
+            return "";
+        }
 
         function clearMediaElements() {
             if (loadingBox) loadingBox.style.display = 'none';
@@ -443,6 +491,7 @@
 
         function showBlockedMessage(titleText, descText, showRetry = false) {
             watermark.style.display = 'none';
+            watermarkCorner.style.display = 'none';
             enterTheaterBtn.style.display = 'none';
             serverBar.style.display = 'none';
             clearMediaElements();
@@ -464,23 +513,45 @@
                 retryBtn.type = 'button';
                 retryBtn.className = 'retry-btn';
                 retryBtn.textContent = '🔄 Dobara Load Karein';
-                retryBtn.addEventListener('click', () => {
-                    window.location.reload();
-                });
+                retryBtn.addEventListener('click', () => window.location.reload());
                 box.appendChild(retryBtn);
             }
 
             container.appendChild(box);
         }
 
-        if (!token) {
-            showBlockedMessage(
-                "⚠️ Invalid or Expired Link",
-                "Link valid nahi hai ya expire ho chuka hai.",
-                false
-            );
-        } else {
-            const verifyUrl = `/api/verify-token?token=${encodeURIComponent(token)}&userId=${encodeURIComponent(effectiveUserId)}`;
+        function runTokenVerification() {
+            if (!isTelegramMiniAppEnvironment()) {
+                showBlockedMessage(
+                    "🚫 Chrome / Browser Mein Nahi Chalega",
+                    "Yeh watch link sirf Telegram Mini App ke andar hi chal sakti hai. Chrome ya kisi aur browser mein open nahi hogi.",
+                    false
+                );
+                return;
+            }
+
+            const safeTgUserId = getTelegramUserIdSafely() || tgUserId;
+            const activeUserId = safeTgUserId || queryUserId;
+
+            if (!token) {
+                showBlockedMessage(
+                    "⚠️ Invalid or Expired Link",
+                    "Link valid nahi hai ya expire ho chuka hai.",
+                    false
+                );
+                return;
+            }
+
+            if (!activeUserId) {
+                showBlockedMessage(
+                    "🚫 Access Denied",
+                    "Telegram user verify nahi ho paaya.",
+                    false
+                );
+                return;
+            }
+
+            const verifyUrl = `/api/verify-token?token=${encodeURIComponent(token)}&userId=${encodeURIComponent(activeUserId)}`;
             const controller = new AbortController();
             const timer = setTimeout(() => {
                 controller.abort();
@@ -492,22 +563,18 @@
             }, 12000);
 
             const headers = {};
-            if (initData) {
-                headers["X-Telegram-Init-Data"] = initData;
-            }
+            if (initData) headers["X-Telegram-Init-Data"] = initData;
 
-            fetch(verifyUrl, {
-                headers,
-                signal: controller.signal
-            })
+            fetch(verifyUrl, { headers, signal: controller.signal })
                 .then(res => {
                     clearTimeout(timer);
                     return res.json();
                 })
                 .then(data => {
                     if (data.success) {
-                        const userId = data.userId || effectiveUserId || "Protected";
+                        const userId = data.userId || activeUserId || "Protected";
                         watermark.textContent = `ID: ${userId} | ZK Dubbing`;
+                        watermarkCorner.textContent = `UID: ${userId}`;
 
                         let serverList = Array.isArray(data.servers) && data.servers.length > 0
                             ? data.servers
@@ -517,8 +584,8 @@
                         renderServerStream(serverList.length > 0 ? serverList[0].url : "");
 
                         function moveWatermark() {
-                            const containerWidth = container.clientWidth - 160;
-                            const containerHeight = container.clientHeight - 30;
+                            const containerWidth = container.clientWidth - 170;
+                            const containerHeight = container.clientHeight - 45;
                             const randomX = Math.floor(Math.random() * Math.max(10, containerWidth));
                             const randomY = Math.floor(Math.random() * Math.max(10, containerHeight));
                             watermark.style.left = `${Math.max(10, randomX)}px`;
@@ -526,7 +593,7 @@
                         }
 
                         moveWatermark();
-                        setInterval(moveWatermark, 6000);
+                        setInterval(moveWatermark, 5000);
                     } else {
                         showBlockedMessage(
                             "❌ Access Blocked",
@@ -544,6 +611,12 @@
                         true
                     );
                 });
+        }
+
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", runTokenVerification);
+        } else {
+            runTokenVerification();
         }
     </script>
 </body>
