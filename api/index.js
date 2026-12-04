@@ -13,7 +13,7 @@ const ADMIN_TELEGRAM_IDS = (process.env.ADMIN_TELEGRAM_IDS || "6144546817,852805
     .filter(Boolean);
 
 const MAX_TOKEN_USES = 1;
-const TOKEN_EXPIRY_MS = 2 * 60 * 1000; // 2 minutes strict tap window
+const TOKEN_EXPIRY_MS = 2 * 60 * 1000; // 2 minutes strict window
 
 function normalizeServersList(videoUrlInput, serversInput) {
     let rawList = [];
@@ -52,24 +52,98 @@ function normalizeServersList(videoUrlInput, serversInput) {
         .filter(Boolean);
 }
 
-function extractUserIdFromInitData(initDataHeader) {
-    if (!initDataHeader) return "";
+function parseInitDataUser(initDataHeader) {
+    if (!initDataHeader) return null;
     try {
         const params = new URLSearchParams(initDataHeader);
         const userRaw = params.get("user");
-        if (!userRaw) return "";
+        if (!userRaw) return null;
         const parsedUser = JSON.parse(userRaw);
-        return parsedUser && parsedUser.id ? String(parsedUser.id).trim() : "";
+        if (!parsedUser || !parsedUser.id) return null;
+        return {
+            id: String(parsedUser.id).trim(),
+            firstName: (parsedUser.first_name || "").toString().trim(),
+            lastName: (parsedUser.last_name || "").toString().trim(),
+            username: (parsedUser.username || "").toString().trim()
+        };
     } catch (_) {
-        return "";
+        return null;
     }
+}
+
+function verifyTelegramInitDataSignature(initDataHeader, botToken) {
+    if (!initDataHeader || !botToken) return false;
+    try {
+        const params = new URLSearchParams(initDataHeader);
+        const hash = params.get("hash");
+        if (!hash) return false;
+
+        params.delete("hash");
+        const pairs = [];
+        for (const [key, value] of params.entries()) {
+            pairs.push(`${key}=${value}`);
+        }
+        pairs.sort();
+        const dataCheckString = pairs.join("\n");
+
+        const secretKey = crypto
+            .createHmac("sha256", "WebAppData")
+            .update(botToken)
+            .digest();
+
+        const computedHash = crypto
+            .createHmac("sha256", secretKey)
+            .update(dataCheckString)
+            .digest("hex");
+
+        const a = Buffer.from(computedHash, "hex");
+        const b = Buffer.from(hash, "hex");
+        if (a.length !== b.length) return false;
+        return crypto.timingSafeEqual(a, b);
+    } catch (_) {
+        return false;
+    }
+}
+
+function extractUserIdFromInitData(initDataHeader) {
+    const u = parseInitDataUser(initDataHeader);
+    return u ? u.id : "";
 }
 
 function isAdminRequest(req) {
     const headerAdminId = (req.headers["x-admin-id"] || "").toString().trim();
-    const initDataUserId = extractUserIdFromInitData((req.headers["x-telegram-init-data"] || "").toString().trim());
+    const initDataRaw = (req.headers["x-telegram-init-data"] || "").toString().trim();
+    const initDataUserId = extractUserIdFromInitData(initDataRaw);
     const candidateId = initDataUserId || headerAdminId;
     return Boolean(candidateId && ADMIN_TELEGRAM_IDS.includes(candidateId));
+}
+
+async function fetchTelegramUserDisplay(userId, fallbackUserObj = null) {
+    const uid = String(userId || "").trim();
+    if (!uid) return "Unknown User";
+
+    if (fallbackUserObj && String(fallbackUserObj.id || "").trim() === uid) {
+        const fullName = [fallbackUserObj.firstName, fallbackUserObj.lastName].filter(Boolean).join(" ").trim();
+        const uname = fallbackUserObj.username ? `@${fallbackUserObj.username}` : "";
+        if (fullName && uname) return `${fullName} (${uname})`;
+        if (fullName) return fullName;
+        if (uname) return uname;
+    }
+
+    try {
+        const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getChat?chat_id=${encodeURIComponent(uid)}`);
+        const data = await res.json();
+        if (data && data.ok && data.result) {
+            const u = data.result;
+            const fullName = [u.first_name, u.last_name].filter(Boolean).join(" ").trim();
+            const uname = u.username ? `@${u.username}` : "";
+            if (fullName && uname) return `${fullName} (${uname})`;
+            if (fullName) return fullName;
+            if (uname) return uname;
+        }
+    } catch (_) {}
+
+    return `User ${uid}`;
 }
 
 async function notifyAdmins(text) {
@@ -241,7 +315,7 @@ app.delete('/api/episodes/:id', async (req, res) => {
     }
 });
 
-// Token Generate Endpoint (Strict 2-Minute Expiry, 1 Use)
+// Token Generate Endpoint
 app.get('/api/get-watch-token', async (req, res) => {
     try {
         const episodeId = (req.query.episodeId || "").toString().trim();
@@ -289,30 +363,38 @@ app.get('/api/get-watch-token', async (req, res) => {
     }
 });
 
-// Token Verify Endpoint (Strict User + Mini App Lock + Leak Alert)
+// Token Verify Endpoint (Strict Mini App Gate + Instant Leak Alert with Owner & Opener Name/ID)
 app.get('/api/verify-token', async (req, res) => {
     try {
         const token = (req.query.token || "").toString().trim();
         const queryUserId = (req.query.userId || "").toString().trim();
         const initDataHeader = (req.headers["x-telegram-init-data"] || "").toString().trim();
-        const verifiedTgUserId = extractUserIdFromInitData(initDataHeader);
-        const incomingUserId = verifiedTgUserId || queryUserId;
+        const parsedInitUser = parseInitDataUser(initDataHeader);
+        const verifiedTgUserId = parsedInitUser ? parsedInitUser.id : "";
 
         if (!token) {
             return res.status(400).json({ success: false, message: "Token missing" });
         }
 
-        if (!initDataHeader && !verifiedTgUserId) {
+        // Chrome / external browser block: Telegram Mini App initData mandatory
+        if (!initDataHeader || !verifiedTgUserId) {
             return res.status(403).json({
                 success: false,
-                message: "Yeh episode sirf Telegram Mini App ke andar hi chal sakta hai. Browser mein open nahi hoga."
+                message: "Chrome ya external browser mein open nahi hoga! Yeh sirf Telegram Mini App ke andar chalega."
             });
         }
 
-        if (!incomingUserId || incomingUserId === "undefined") {
+        const isValidSig = verifyTelegramInitDataSignature(initDataHeader, BOT_TOKEN);
+        if (!isValidSig) {
+            const openerName = await fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser);
+            await notifyAdmins(
+                `🚨 *Forged / Invalid Mini App Request Blocked!*\n\n` +
+                `👤 Opener: **${openerName}** (\`${verifiedTgUserId}\`)\n` +
+                `🔑 Token: \`${token.slice(0, 12)}...\``
+            );
             return res.status(403).json({
                 success: false,
-                message: "Telegram user verify nahi ho paaya. Kripya Telegram Mini App se open karein."
+                message: "Telegram Mini App signature verify nahi ho paayi."
             });
         }
 
@@ -333,58 +415,70 @@ app.get('/api/verify-token', async (req, res) => {
         const expiresAt = new Date(tokenData.expires_at);
         const originalUserId = String(tokenData.user_id).trim();
 
-        if (verifiedTgUserId && queryUserId && verifiedTgUserId !== queryUserId) {
+        const epRes = await fetch(`${SUPABASE_URL}/rest/v1/episodes?id=eq.${encodeURIComponent(tokenData.episode_id)}&select=video_url,anime_name,episode_number`, { headers });
+        const epData = await epRes.json();
+        const epRow = (Array.isArray(epData) && epData.length > 0) ? epData[0] : {};
+        const epLabel = epRow.anime_name
+            ? `${epRow.anime_name}${epRow.episode_number ? ` (Ep ${epRow.episode_number})` : ""}`
+            : tokenData.episode_id;
+
+        // Kisi aur user ne premium user ka link open kiya -> Instant Warning to Admin with BOTH Names & IDs
+        if (verifiedTgUserId !== originalUserId) {
+            const [ownerDisplay, openerDisplay] = await Promise.all([
+                fetchTelegramUserDisplay(originalUserId, null),
+                fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser)
+            ]);
+
             await notifyAdmins(
-                `🚨 *Tamper / Mismatch Detected!*\n\n` +
-                `👤 Token User ID: \`${originalUserId}\`\n` +
-                `🌐 Query User ID: \`${queryUserId}\`\n` +
-                `🔐 Verified TG ID: \`${verifiedTgUserId}\`\n` +
-                `🔗 Episode ID: \`${tokenData.episode_id}\``
+                `🚨 *LEAK / LINK SHARE WARNING!*\n\n` +
+                `💎 *Premium Owner:* **${ownerDisplay}**\n` +
+                `🆔 *Owner ID:* \`${originalUserId}\`\n\n` +
+                `🕵️ *Link Open Karne Wala:* **${openerDisplay}**\n` +
+                `🆔 *Opener ID:* \`${verifiedTgUserId}\`\n\n` +
+                `🎬 *Episode:* *${epLabel}* (\`${tokenData.episode_id}\`)\n` +
+                `🕒 *Time (UTC):* \`${new Date().toISOString().slice(0, 19)}\``
             );
+
             return res.status(403).json({
                 success: false,
-                message: "User ID mismatch! Link modified ya invalid hai."
+                message: "Yeh link kisi aur premium user ke naam par locked hai! Aapka access block kar diya gaya hai aur admin ko alert bhej diya gaya hai."
             });
         }
 
-        if (incomingUserId !== originalUserId) {
+        if (queryUserId && queryUserId !== verifiedTgUserId) {
+            const openerDisplay = await fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser);
             await notifyAdmins(
-                `🚨 *Security Alert: Leak / Forward Attempt Detected!*\n\n` +
-                `👤 Original Owner ID: \`${originalUserId}\`\n` +
-                `🚫 Unauthorized User ID: \`${incomingUserId}\`\n` +
-                `🔗 Episode ID: \`${tokenData.episode_id}\`\n` +
-                `🕒 Time: \`${new Date().toISOString()}\``
+                `⚠️ *URL UserId Tamper Attempt!*\n\n` +
+                `👤 User: **${openerDisplay}** (\`${verifiedTgUserId}\`)\n` +
+                `🔗 Query ID: \`${queryUserId}\` | Ep: \`${tokenData.episode_id}\``
             );
-
             return res.status(403).json({
                 success: false,
-                message: "Yeh link sirf original user ke liye hai! Kisi aur user ke account mein yeh kaam nahi karegi."
+                message: "Link parameter mismatch detected!"
             });
         }
 
         if (new Date() > expiresAt) {
             return res.status(400).json({
                 success: false,
-                message: "Link expire ho chuki hai! (2 minute ke andar tap karna zaroori tha)."
+                message: "Link expire ho chuki hai! (2 minute ke andar open karna zaroori tha)."
             });
         }
 
         if (uses >= MAX_TOKEN_USES) {
+            const ownerDisplay = await fetchTelegramUserDisplay(originalUserId, parsedInitUser);
             await notifyAdmins(
-                `⚠️ *Repeated Token Access Blocked*\n\n` +
-                `👤 User ID: \`${originalUserId}\`\n` +
-                `🔗 Episode ID: \`${tokenData.episode_id}\`\n` +
-                `🔁 Attempted After Max Use (\`${MAX_TOKEN_USES}\`)`
+                `⚠️ *Repeated Token Open Attempt*\n\n` +
+                `👤 User: **${ownerDisplay}** (\`${originalUserId}\`)\n` +
+                `🎬 Episode: *${epLabel}* (\`${tokenData.episode_id}\`)\n` +
+                `🔁 Max Use (\`${MAX_TOKEN_USES}\`) already reached.`
             );
             return res.status(400).json({
                 success: false,
-                message: "Yeh link ek hi baar use ho sakti thi aur ab expire ho chuki hai!"
+                message: "Yeh link sirf 1 baar use ho sakti thi aur ab expire ho chuki hai!"
             });
         }
 
-        const epRes = await fetch(`${SUPABASE_URL}/rest/v1/episodes?id=eq.${encodeURIComponent(tokenData.episode_id)}&select=video_url,anime_name,episode_number`, { headers });
-        const epData = await epRes.json();
-        const epRow = (Array.isArray(epData) && epData.length > 0) ? epData[0] : {};
         const servers = normalizeServersList(epRow.video_url || "", null);
         const videoUrl = servers.length > 0 ? servers[0].url : "";
 
@@ -397,15 +491,6 @@ app.get('/api/verify-token', async (req, res) => {
             },
             body: JSON.stringify({ uses: nextUses })
         });
-
-        // Har valid open ka trace log admin ko bhejein taaki leak hone par suspect user ki time-line mile
-        notifyAdmins(
-            `👁️ *Episode Stream Opened*\n\n` +
-            `👤 User ID: \`${originalUserId}\`\n` +
-            `🎬 Anime: *${epRow.anime_name || "Unknown"}* (Ep ${epRow.episode_number || "?"})\n` +
-            `🔗 Episode ID: \`${tokenData.episode_id}\`\n` +
-            `🕒 Opened At: \`${new Date().toISOString()}\``
-        ).catch(() => {});
 
         return res.json({
             success: true,
