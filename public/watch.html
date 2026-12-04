@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Kitsu Player - ZK Dubbing Studio</title>
-    <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <style>
         * {
             box-sizing: border-box;
@@ -157,25 +157,25 @@
             position: absolute;
             top: 15px;
             left: 15px;
-            color: rgba(255, 255, 255, 0.24);
+            color: rgba(255, 255, 255, 0.28);
             font-size: 12px;
             font-weight: bold;
             pointer-events: none;
             z-index: 999;
-            transition: all 5s linear;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.85);
+            transition: all 4.5s linear;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.9);
             white-space: nowrap;
         }
         .watermark-corner {
             position: absolute;
-            bottom: 42px;
+            bottom: 44px;
             right: 12px;
-            color: rgba(255, 204, 0, 0.22);
+            color: rgba(255, 204, 0, 0.26);
             font-size: 11px;
             font-weight: bold;
             pointer-events: none;
             z-index: 998;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.85);
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.9);
             white-space: nowrap;
         }
         .loading-box, .blocked-box {
@@ -350,40 +350,21 @@
         exitTheaterBtn.addEventListener('click', () => toggleMiniAppFullscreen(false));
 
         function applyBackgroundBlur(shouldBlur) {
-            container.style.filter = shouldBlur ? "blur(32px)" : "none";
+            container.style.filter = shouldBlur ? "blur(36px)" : "none";
         }
 
         document.addEventListener("visibilitychange", () => applyBackgroundBlur(document.hidden));
         window.addEventListener("blur", () => applyBackgroundBlur(true));
         window.addEventListener("focus", () => applyBackgroundBlur(false));
 
-        function isTelegramMiniAppEnvironment() {
+        function isStrictTelegramMiniApp() {
             const w = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
             if (!w) return false;
             const hasInitData = typeof w.initData === "string" && w.initData.trim().length > 0;
-            const hasUnsafeUser = Boolean(w.initDataUnsafe && w.initDataUnsafe.user && w.initDataUnsafe.user.id);
+            const hasUser = Boolean(w.initDataUnsafe && w.initDataUnsafe.user && w.initDataUnsafe.user.id);
             const platform = typeof w.platform === "string" ? w.platform.toLowerCase() : "";
-            const isKnownTgPlatform = ["android", "ios", "tdesktop", "macos", "weba", "webk", "unigram"].includes(platform);
-            return hasInitData || (hasUnsafeUser && isKnownTgPlatform);
-        }
-
-        function getTelegramUserIdSafely() {
-            const w = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-            if (!w) return "";
-            if (w.initDataUnsafe && w.initDataUnsafe.user && w.initDataUnsafe.user.id) {
-                return String(w.initDataUnsafe.user.id).trim();
-            }
-            if (typeof w.initData === "string" && w.initData.trim()) {
-                try {
-                    const p = new URLSearchParams(w.initData.trim());
-                    const u = p.get("user");
-                    if (u) {
-                        const parsed = JSON.parse(u);
-                        if (parsed && parsed.id) return String(parsed.id).trim();
-                    }
-                } catch (_) {}
-            }
-            return "";
+            const validPlatforms = ["android", "ios", "tdesktop", "macos", "weba", "webk", "unigram"];
+            return hasInitData && hasUser && validPlatforms.includes(platform);
         }
 
         function clearMediaElements() {
@@ -521,17 +502,16 @@
         }
 
         function runTokenVerification() {
-            if (!isTelegramMiniAppEnvironment()) {
+            if (!isStrictTelegramMiniApp()) {
                 showBlockedMessage(
-                    "🚫 Chrome / Browser Mein Nahi Chalega",
-                    "Yeh watch link sirf Telegram Mini App ke andar hi chal sakti hai. Chrome ya kisi aur browser mein open nahi hogi.",
+                    "🚫 Chrome / Browser Bilkul Block Hai",
+                    "Yeh watch link sirf Telegram Mini App ke andar hi open hogi. Chrome ya kisi aur browser mein bilkul nahi chalegi.",
                     false
                 );
                 return;
             }
 
-            const safeTgUserId = getTelegramUserIdSafely() || tgUserId;
-            const activeUserId = safeTgUserId || queryUserId;
+            const activeUserId = tgUserId || queryUserId;
 
             if (!token) {
                 showBlockedMessage(
@@ -562,10 +542,10 @@
                 );
             }, 12000);
 
-            const headers = {};
-            if (initData) headers["X-Telegram-Init-Data"] = initData;
-
-            fetch(verifyUrl, { headers, signal: controller.signal })
+            fetch(verifyUrl, {
+                headers: { "X-Telegram-Init-Data": initData },
+                signal: controller.signal
+            })
                 .then(res => {
                     clearTimeout(timer);
                     return res.json();
@@ -593,12 +573,12 @@
                         }
 
                         moveWatermark();
-                        setInterval(moveWatermark, 5000);
+                        setInterval(moveWatermark, 4500);
                     } else {
                         showBlockedMessage(
                             "❌ Access Blocked",
                             data.message || "Link expire ho chuka hai ya verify nahi ho paaya.",
-                            true
+                            false
                         );
                     }
                 })
@@ -621,3 +601,4 @@
     </script>
 </body>
 </html>
+ 
