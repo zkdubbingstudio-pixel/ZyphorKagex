@@ -12,8 +12,8 @@ const ADMIN_TELEGRAM_IDS = (process.env.ADMIN_TELEGRAM_IDS || "6144546817,852805
     .map(id => id.trim())
     .filter(Boolean);
 
-const MAX_TOKEN_USES = 2;
-const TOKEN_EXPIRY_MS = 3 * 60 * 1000; // 3 minutes
+const MAX_TOKEN_USES = 1;
+const TOKEN_EXPIRY_MS = 2 * 60 * 1000; // 2 minutes strict tap window
 
 function normalizeServersList(videoUrlInput, serversInput) {
     let rawList = [];
@@ -72,11 +72,29 @@ function isAdminRequest(req) {
     return Boolean(candidateId && ADMIN_TELEGRAM_IDS.includes(candidateId));
 }
 
+async function notifyAdmins(text) {
+    for (const adminId of ADMIN_TELEGRAM_IDS) {
+        try {
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+                method: 'POST',
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    chat_id: adminId,
+                    text,
+                    parse_mode: "Markdown",
+                    disable_web_page_preview: true
+                })
+            });
+        } catch (err) {
+            console.log("Admin notify error:", err);
+        }
+    }
+}
+
 app.get('/api', (req, res) => {
     res.json({ status: "ok", message: "Vercel Backend & Stream API is Active!" });
 });
 
-// 1. Get all published episodes for Admin Panel
 app.get('/api/episodes', async (req, res) => {
     try {
         const headers = {
@@ -91,7 +109,6 @@ app.get('/api/episodes', async (req, res) => {
     }
 });
 
-// 2. Publish new episode endpoint (POST)
 app.post('/api/episodes', async (req, res) => {
     if (!isAdminRequest(req)) {
         return res.status(403).json({ success: false, error: "Unauthorized admin access." });
@@ -143,7 +160,6 @@ app.post('/api/episodes', async (req, res) => {
     }
 });
 
-// 3. Episode Update (Edit) Endpoint (PUT)
 app.put('/api/episodes/:id', async (req, res) => {
     if (!isAdminRequest(req)) {
         return res.status(403).json({ success: false, error: "Unauthorized admin access." });
@@ -196,7 +212,6 @@ app.put('/api/episodes/:id', async (req, res) => {
     }
 });
 
-// 4. Episode Delete Endpoint (DELETE)
 app.delete('/api/episodes/:id', async (req, res) => {
     if (!isAdminRequest(req)) {
         return res.status(403).json({ success: false, error: "Unauthorized admin access." });
@@ -226,23 +241,23 @@ app.delete('/api/episodes/:id', async (req, res) => {
     }
 });
 
-// 5. Token Generate Endpoint (3-Minute Expiry)
+// Token Generate Endpoint (Strict 2-Minute Expiry, 1 Use)
 app.get('/api/get-watch-token', async (req, res) => {
     try {
-        const episodeId = req.query.episodeId;
-        const userId = req.query.userId;
+        const episodeId = (req.query.episodeId || "").toString().trim();
+        const userId = (req.query.userId || "").toString().trim();
 
         if (!episodeId || !userId) {
             return res.status(400).json({ success: false, message: "Missing parameters" });
         }
 
-        const token = crypto.randomBytes(16).toString('hex');
+        const token = crypto.randomBytes(20).toString('hex');
         const expiresAt = new Date(Date.now() + TOKEN_EXPIRY_MS).toISOString();
 
         const payload = {
-            token: token,
+            token,
             episode_id: episodeId,
-            user_id: String(userId),
+            user_id: userId,
             uses: 0,
             expires_at: expiresAt
         };
@@ -259,7 +274,12 @@ app.get('/api/get-watch-token', async (req, res) => {
         });
 
         if (response.ok) {
-            return res.json({ success: true, token: token, expiresInSeconds: 180, maxUses: MAX_TOKEN_USES });
+            return res.json({
+                success: true,
+                token,
+                expiresInSeconds: Math.floor(TOKEN_EXPIRY_MS / 1000),
+                maxUses: MAX_TOKEN_USES
+            });
         } else {
             const errText = await response.text();
             return res.status(500).json({ success: false, message: "Database error: " + errText });
@@ -269,10 +289,10 @@ app.get('/api/get-watch-token', async (req, res) => {
     }
 });
 
-// 6. Token Verify Endpoint (User-Lock, Max 2 Uses & 3-Min Tap Expiry)
+// Token Verify Endpoint (Strict User + Mini App Lock + Leak Alert)
 app.get('/api/verify-token', async (req, res) => {
     try {
-        const token = req.query.token;
+        const token = (req.query.token || "").toString().trim();
         const queryUserId = (req.query.userId || "").toString().trim();
         const initDataHeader = (req.headers["x-telegram-init-data"] || "").toString().trim();
         const verifiedTgUserId = extractUserIdFromInitData(initDataHeader);
@@ -282,12 +302,26 @@ app.get('/api/verify-token', async (req, res) => {
             return res.status(400).json({ success: false, message: "Token missing" });
         }
 
+        if (!initDataHeader && !verifiedTgUserId) {
+            return res.status(403).json({
+                success: false,
+                message: "Yeh episode sirf Telegram Mini App ke andar hi chal sakta hai. Browser mein open nahi hoga."
+            });
+        }
+
+        if (!incomingUserId || incomingUserId === "undefined") {
+            return res.status(403).json({
+                success: false,
+                message: "Telegram user verify nahi ho paaya. Kripya Telegram Mini App se open karein."
+            });
+        }
+
         const headers = {
             "apikey": SUPABASE_KEY,
             "Authorization": `Bearer ${SUPABASE_KEY}`
         };
 
-        const fetchRes = await fetch(`${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${token}&select=*`, { headers });
+        const fetchRes = await fetch(`${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${encodeURIComponent(token)}&select=*`, { headers });
         const data = await fetchRes.json();
 
         if (!data || !Array.isArray(data) || data.length === 0) {
@@ -299,16 +333,28 @@ app.get('/api/verify-token', async (req, res) => {
         const expiresAt = new Date(tokenData.expires_at);
         const originalUserId = String(tokenData.user_id).trim();
 
-        if (incomingUserId && incomingUserId !== "undefined" && incomingUserId !== originalUserId) {
-            const alertText = `🚨 *Security Alert: Leak / Bypass Attempt Detected!*\n\n👤 Original Owner ID: \`${originalUserId}\`\n🚫 Unauthorized User ID: \`${incomingUserId}\`\n🔗 Episode ID: \`${tokenData.episode_id}\``;
+        if (verifiedTgUserId && queryUserId && verifiedTgUserId !== queryUserId) {
+            await notifyAdmins(
+                `🚨 *Tamper / Mismatch Detected!*\n\n` +
+                `👤 Token User ID: \`${originalUserId}\`\n` +
+                `🌐 Query User ID: \`${queryUserId}\`\n` +
+                `🔐 Verified TG ID: \`${verifiedTgUserId}\`\n` +
+                `🔗 Episode ID: \`${tokenData.episode_id}\``
+            );
+            return res.status(403).json({
+                success: false,
+                message: "User ID mismatch! Link modified ya invalid hai."
+            });
+        }
 
-            for (const adminId of ADMIN_TELEGRAM_IDS) {
-                fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-                    method: 'POST',
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ chat_id: adminId, text: alertText, parse_mode: "Markdown" })
-                }).catch(err => console.log("Alert send error:", err));
-            }
+        if (incomingUserId !== originalUserId) {
+            await notifyAdmins(
+                `🚨 *Security Alert: Leak / Forward Attempt Detected!*\n\n` +
+                `👤 Original Owner ID: \`${originalUserId}\`\n` +
+                `🚫 Unauthorized User ID: \`${incomingUserId}\`\n` +
+                `🔗 Episode ID: \`${tokenData.episode_id}\`\n` +
+                `🕒 Time: \`${new Date().toISOString()}\``
+            );
 
             return res.status(403).json({
                 success: false,
@@ -319,25 +365,31 @@ app.get('/api/verify-token', async (req, res) => {
         if (new Date() > expiresAt) {
             return res.status(400).json({
                 success: false,
-                message: "Link expire ho chuki hai! (3 minute ke andar tap karna zaroori tha)."
+                message: "Link expire ho chuki hai! (2 minute ke andar tap karna zaroori tha)."
             });
         }
 
         if (uses >= MAX_TOKEN_USES) {
+            await notifyAdmins(
+                `⚠️ *Repeated Token Access Blocked*\n\n` +
+                `👤 User ID: \`${originalUserId}\`\n` +
+                `🔗 Episode ID: \`${tokenData.episode_id}\`\n` +
+                `🔁 Attempted After Max Use (\`${MAX_TOKEN_USES}\`)`
+            );
             return res.status(400).json({
                 success: false,
-                message: "Yeh link maximum 2 baar use ho chuki hai aur ab expire ho gayi hai!"
+                message: "Yeh link ek hi baar use ho sakti thi aur ab expire ho chuki hai!"
             });
         }
 
-        const epRes = await fetch(`${SUPABASE_URL}/rest/v1/episodes?id=eq.${tokenData.episode_id}&select=video_url`, { headers });
+        const epRes = await fetch(`${SUPABASE_URL}/rest/v1/episodes?id=eq.${encodeURIComponent(tokenData.episode_id)}&select=video_url,anime_name,episode_number`, { headers });
         const epData = await epRes.json();
-        const rawVideoValue = (epData && epData.length > 0) ? epData[0].video_url : "";
-        const servers = normalizeServersList(rawVideoValue, null);
+        const epRow = (Array.isArray(epData) && epData.length > 0) ? epData[0] : {};
+        const servers = normalizeServersList(epRow.video_url || "", null);
         const videoUrl = servers.length > 0 ? servers[0].url : "";
 
         const nextUses = uses + 1;
-        await fetch(`${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${token}`, {
+        await fetch(`${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${encodeURIComponent(token)}`, {
             method: 'PATCH',
             headers: {
                 ...headers,
@@ -346,14 +398,23 @@ app.get('/api/verify-token', async (req, res) => {
             body: JSON.stringify({ uses: nextUses })
         });
 
+        // Har valid open ka trace log admin ko bhejein taaki leak hone par suspect user ki time-line mile
+        notifyAdmins(
+            `👁️ *Episode Stream Opened*\n\n` +
+            `👤 User ID: \`${originalUserId}\`\n` +
+            `🎬 Anime: *${epRow.anime_name || "Unknown"}* (Ep ${epRow.episode_number || "?"})\n` +
+            `🔗 Episode ID: \`${tokenData.episode_id}\`\n` +
+            `🕒 Opened At: \`${new Date().toISOString()}\``
+        ).catch(() => {});
+
         return res.json({
             success: true,
             episodeId: tokenData.episode_id,
             userId: originalUserId,
             uses: nextUses,
             remainingUses: Math.max(0, MAX_TOKEN_USES - nextUses),
-            videoUrl: videoUrl,
-            servers: servers
+            videoUrl,
+            servers
         });
 
     } catch (error) {
