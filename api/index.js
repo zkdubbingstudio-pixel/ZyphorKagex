@@ -14,6 +14,8 @@ const ADMIN_TELEGRAM_IDS = (process.env.ADMIN_TELEGRAM_IDS || "6144546817,852805
 
 const MAX_TOKEN_USES = 1;
 const TOKEN_EXPIRY_MS = 2 * 60 * 1000; // 2 minutes strict window
+const MAX_INIT_DATA_AGE_SECONDS = 5 * 60; // 5 minutes
+const AUTO_BAN_ON_LEAK = true; // Leak / forward / tamper attempt par auto-ban
 
 function getSupabaseHeaders(withJson = false) {
     const h = {
@@ -116,6 +118,18 @@ function verifyTelegramInitDataSignature(initDataHeader, botToken) {
     }
 }
 
+function isInitDataFresh(initDataHeader, maxAgeSec = MAX_INIT_DATA_AGE_SECONDS) {
+    try {
+        const params = new URLSearchParams(initDataHeader);
+        const authDateRaw = Number(params.get("auth_date") || 0);
+        if (!Number.isFinite(authDateRaw) || authDateRaw <= 0) return false;
+        const nowSec = Math.floor(Date.now() / 1000);
+        return (nowSec - authDateRaw) <= maxAgeSec;
+    } catch (_) {
+        return false;
+    }
+}
+
 function extractUserIdFromInitData(initDataHeader) {
     const u = parseInitDataUser(initDataHeader);
     return u ? u.id : "";
@@ -127,6 +141,33 @@ function isAdminRequest(req) {
     const initDataUserId = extractUserIdFromInitData(initDataRaw);
     const candidateId = initDataUserId || headerAdminId;
     return Boolean(candidateId && ADMIN_TELEGRAM_IDS.includes(candidateId));
+}
+
+function buildFullRequestUrl(req) {
+    const proto = (req.headers["x-forwarded-proto"] || req.protocol || "https").toString().split(",")[0].trim();
+    const host = (req.headers["x-forwarded-host"] || req.get("host") || "").toString().trim();
+    const rawPath = (req.originalUrl || req.url || "").toString().trim();
+    if (host && rawPath) {
+        return `${proto}://${host}${rawPath}`;
+    }
+    return rawPath || "Unknown Link";
+}
+
+async function autoBanUserIfEnabled(userId) {
+    if (!AUTO_BAN_ON_LEAK || !userId || ADMIN_TELEGRAM_IDS.includes(String(userId))) return false;
+    try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/banned_users`, {
+            method: 'POST',
+            headers: {
+                ...getSupabaseHeaders(true),
+                "Prefer": "resolution=ignore-duplicates,return=minimal"
+            },
+            body: JSON.stringify({ user_id: String(userId) })
+        });
+        return res.ok;
+    } catch (_) {
+        return false;
+    }
 }
 
 async function fetchTelegramUserDisplay(userId, fallbackUserObj = null) {
@@ -371,7 +412,7 @@ app.get('/api/get-watch-token', async (req, res) => {
     }
 });
 
-// Token Verify Endpoint (Strict Mini App Gate + Instant Leak Alert with Owner & Opener Name/ID)
+// Token Verify Endpoint (Atomic Consumption + auth_date + Auto-Ban + Owner/Opener/Link Leak Alert)
 app.get('/api/verify-token', async (req, res) => {
     try {
         const token = (req.query.token || "").toString().trim();
@@ -379,12 +420,53 @@ app.get('/api/verify-token', async (req, res) => {
         const initDataHeader = (req.headers["x-telegram-init-data"] || "").toString().trim();
         const parsedInitUser = parseInitDataUser(initDataHeader);
         const verifiedTgUserId = parsedInitUser ? parsedInitUser.id : "";
+        const openedLinkUrl = buildFullRequestUrl(req);
 
         if (!token) {
             return res.status(400).json({ success: false, message: "Token missing" });
         }
 
+        const headers = getSupabaseHeaders(false);
+
+        const tokenLookupRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${encodeURIComponent(token)}&select=*`,
+            { headers }
+        );
+        const tokenRows = await tokenLookupRes.json().catch(() => []);
+        const tokenData = (Array.isArray(tokenRows) && tokenRows.length > 0) ? tokenRows[0] : null;
+        const originalUserId = tokenData ? String(tokenData.user_id || "").trim() : "";
+
+        let epLabel = tokenData ? tokenData.episode_id : "Unknown Episode";
+        let epRow = {};
+        if (tokenData && tokenData.episode_id) {
+            const epLookupRes = await fetch(
+                `${SUPABASE_URL}/rest/v1/episodes?id=eq.${encodeURIComponent(tokenData.episode_id)}&select=video_url,anime_name,episode_number`,
+                { headers }
+            );
+            const epRows = await epLookupRes.json().catch(() => []);
+            if (Array.isArray(epRows) && epRows.length > 0) {
+                epRow = epRows[0];
+                epLabel = epRow.anime_name
+                    ? `${epRow.anime_name}${epRow.episode_number ? ` (Ep ${epRow.episode_number})` : ""}`
+                    : tokenData.episode_id;
+            }
+        }
+
+        const ownerDisplay = originalUserId
+            ? await fetchTelegramUserDisplay(originalUserId, null)
+            : "Unknown Owner";
+
         if (!initDataHeader || !verifiedTgUserId) {
+            await notifyAdmins(
+                `🚨 *FORWARDED / EXTERNAL LINK OPEN (ID NOT DETECTED)!*\n\n` +
+                `💎 *Premium Owner:* **${ownerDisplay}**\n` +
+                `🆔 *Premium Owner ID:* \`${originalUserId || "Not Found"}\`\n\n` +
+                `🕵️ *Opener ID:* \`Not Detected (External / Missing initData)\`\n` +
+                `🔗 *Opened Link:* \`${openedLinkUrl}\`\n` +
+                `🎬 *Episode:* *${epLabel}* (\`${tokenData ? tokenData.episode_id : "N/A"}\`)\n` +
+                `🕒 *Time (UTC):* \`${new Date().toISOString().slice(0, 19)}\``
+            );
+
             return res.status(403).json({
                 success: false,
                 message: "Chrome ya external browser mein open nahi hoga! Yeh sirf Telegram Mini App ke andar chalega."
@@ -393,67 +475,81 @@ app.get('/api/verify-token', async (req, res) => {
 
         const isValidSig = verifyTelegramInitDataSignature(initDataHeader, BOT_TOKEN);
         if (!isValidSig) {
-            const openerName = await fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser);
+            const openerDisplay = await fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser);
+            const wasBanned = await autoBanUserIfEnabled(verifiedTgUserId);
+
             await notifyAdmins(
-                `🚨 *Forged / Invalid Mini App Request Blocked!*\n\n` +
-                `👤 Opener: **${openerName}** (\`${verifiedTgUserId}\`)\n` +
-                `🔑 Token: \`${token.slice(0, 12)}...\``
+                `🚨 *FORGED / INVALID SIGNATURE LINK OPEN!*\n\n` +
+                `💎 *Premium Owner:* **${ownerDisplay}**\n` +
+                `🆔 *Premium Owner ID:* \`${originalUserId || "Not Found"}\`\n\n` +
+                `🕵️ *Link Open Karne Wala:* **${openerDisplay}**\n` +
+                `🆔 *Opener ID:* \`${verifiedTgUserId}\`\n` +
+                `🔨 *Auto-Ban Status:* ${wasBanned ? "Banned ✅" : "Skipped / Admin"}\n\n` +
+                `🔗 *Opened Link:* \`${openedLinkUrl}\`\n` +
+                `🎬 *Episode:* *${epLabel}*`
             );
+
             return res.status(403).json({
                 success: false,
                 message: "Telegram Mini App signature verify nahi ho paayi."
             });
         }
 
-        const headers = getSupabaseHeaders(false);
-        const fetchRes = await fetch(`${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${encodeURIComponent(token)}&select=*`, { headers });
-        const data = await fetchRes.json().catch(() => []);
+        if (!isInitDataFresh(initDataHeader)) {
+            return res.status(403).json({
+                success: false,
+                message: "Mini App session expire ho chuka hai. Kripya bot se link dobara open karein."
+            });
+        }
 
-        if (!Array.isArray(data) || data.length === 0) {
+        if (!tokenData) {
             return res.status(400).json({ success: false, message: "Invalid or expired token!" });
         }
 
-        const tokenData = data[0];
         const uses = Number(tokenData.uses || 0);
         const expiresAt = new Date(tokenData.expires_at);
-        const originalUserId = String(tokenData.user_id).trim();
-
-        const epRes = await fetch(`${SUPABASE_URL}/rest/v1/episodes?id=eq.${encodeURIComponent(tokenData.episode_id)}&select=video_url,anime_name,episode_number`, { headers });
-        const epData = await epRes.json().catch(() => []);
-        const epRow = (Array.isArray(epData) && epData.length > 0) ? epData[0] : {};
-        const epLabel = epRow.anime_name
-            ? `${epRow.anime_name}${epRow.episode_number ? ` (Ep ${epRow.episode_number})` : ""}`
-            : tokenData.episode_id;
 
         if (verifiedTgUserId !== originalUserId) {
-            const [ownerDisplay, openerDisplay] = await Promise.all([
-                fetchTelegramUserDisplay(originalUserId, null),
-                fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser)
+            const [openerDisplay, wasBanned] = await Promise.all([
+                fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser),
+                autoBanUserIfEnabled(verifiedTgUserId)
             ]);
 
             await notifyAdmins(
-                `🚨 *LEAK / LINK SHARE WARNING!*\n\n` +
+                `🚨 *LEAK / FORWARDED LINK OPENED!*\n\n` +
                 `💎 *Premium Owner:* **${ownerDisplay}**\n` +
-                `🆔 *Owner ID:* \`${originalUserId}\`\n\n` +
+                `🆔 *Premium Owner ID:* \`${originalUserId}\`\n\n` +
                 `🕵️ *Link Open Karne Wala:* **${openerDisplay}**\n` +
-                `🆔 *Opener ID:* \`${verifiedTgUserId}\`\n\n` +
+                `🆔 *Opener ID:* \`${verifiedTgUserId}\`\n` +
+                `🔨 *Auto-Ban Status:* ${wasBanned ? "Banned ✅" : "Skipped / Admin"}\n\n` +
+                `🔗 *Opened Link:* \`${openedLinkUrl}\`\n` +
                 `🎬 *Episode:* *${epLabel}* (\`${tokenData.episode_id}\`)\n` +
                 `🕒 *Time (UTC):* \`${new Date().toISOString().slice(0, 19)}\``
             );
 
             return res.status(403).json({
                 success: false,
-                message: "Yeh link kisi aur premium user ke naam par locked hai! Aapka access block kar diya gaya hai aur admin ko alert bhej diya gaya hai."
+                message: "Yeh link kisi aur premium user ke naam par locked hai! Aapka access block/ban kar diya gaya hai aur admin ko alert bhej diya gaya hai."
             });
         }
 
         if (queryUserId && queryUserId !== verifiedTgUserId) {
-            const openerDisplay = await fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser);
+            const [openerDisplay, wasBanned] = await Promise.all([
+                fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser),
+                autoBanUserIfEnabled(verifiedTgUserId)
+            ]);
+
             await notifyAdmins(
-                `⚠️ *URL UserId Tamper Attempt!*\n\n` +
-                `👤 User: **${openerDisplay}** (\`${verifiedTgUserId}\`)\n` +
-                `🔗 Query ID: \`${queryUserId}\` | Ep: \`${tokenData.episode_id}\``
+                `⚠️ *URL USERID TAMPER ATTEMPT!*\n\n` +
+                `💎 *Premium Owner:* **${ownerDisplay}**\n` +
+                `🆔 *Premium Owner ID:* \`${originalUserId}\`\n\n` +
+                `🕵️ *Link Open Karne Wala:* **${openerDisplay}**\n` +
+                `🆔 *Opener ID:* \`${verifiedTgUserId}\`\n` +
+                `🔨 *Auto-Ban Status:* ${wasBanned ? "Banned ✅" : "Skipped / Admin"}\n\n` +
+                `🔗 *Opened Link:* \`${openedLinkUrl}\`\n` +
+                `🎬 *Episode:* *${epLabel}*`
             );
+
             return res.status(403).json({
                 success: false,
                 message: "Link parameter mismatch detected!"
@@ -468,28 +564,46 @@ app.get('/api/verify-token', async (req, res) => {
         }
 
         if (uses >= MAX_TOKEN_USES) {
-            const ownerDisplay = await fetchTelegramUserDisplay(originalUserId, parsedInitUser);
+            const openerDisplay = await fetchTelegramUserDisplay(verifiedTgUserId, parsedInitUser);
             await notifyAdmins(
-                `⚠️ *Repeated Token Open Attempt*\n\n` +
-                `👤 User: **${ownerDisplay}** (\`${originalUserId}\`)\n` +
-                `🎬 Episode: *${epLabel}* (\`${tokenData.episode_id}\`)\n` +
+                `⚠️ *REPEATED TOKEN OPEN ATTEMPT*\n\n` +
+                `💎 *Premium Owner:* **${ownerDisplay}**\n` +
+                `🆔 *Premium Owner ID:* \`${originalUserId}\`\n` +
+                `🕵️ *Opener:* **${openerDisplay}** (\`${verifiedTgUserId}\`)\n` +
+                `🔗 *Opened Link:* \`${openedLinkUrl}\`\n` +
+                `🎬 *Episode:* *${epLabel}* (\`${tokenData.episode_id}\`)\n` +
                 `🔁 Max Use (\`${MAX_TOKEN_USES}\`) already reached.`
             );
+
             return res.status(400).json({
                 success: false,
                 message: "Yeh link sirf 1 baar use ho sakti thi aur ab expire ho chuki hai!"
             });
         }
 
+        const nextUses = uses + 1;
+        const consumeRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${encodeURIComponent(token)}&uses=lt.${MAX_TOKEN_USES}`,
+            {
+                method: 'PATCH',
+                headers: {
+                    ...getSupabaseHeaders(true),
+                    "Prefer": "return=representation"
+                },
+                body: JSON.stringify({ uses: nextUses })
+            }
+        );
+        const consumedRows = await consumeRes.json().catch(() => []);
+
+        if (!consumeRes.ok || !Array.isArray(consumedRows) || consumedRows.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Yeh link pehle hi use ho chuki hai ya expire ho chuki hai!"
+            });
+        }
+
         const servers = normalizeServersList(epRow.video_url || "", null);
         const videoUrl = servers.length > 0 ? servers[0].url : "";
-
-        const nextUses = uses + 1;
-        await fetch(`${SUPABASE_URL}/rest/v1/episode_tokens?token=eq.${encodeURIComponent(token)}`, {
-            method: 'PATCH',
-            headers: getSupabaseHeaders(true),
-            body: JSON.stringify({ uses: nextUses })
-        });
 
         return res.json({
             success: true,
