@@ -1,604 +1,146 @@
 <!DOCTYPE html>
-<html lang="hi">
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Kitsu Player - ZK Dubbing Studio</title>
-    <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <style>
-        * {
-            box-sizing: border-box;
-            -webkit-tap-highlight-color: transparent;
-        }
-        html, body {
-            margin: 0;
-            padding: 0;
-            width: 100%;
-            height: 100dvh;
-            background-color: #000000;
-            color: #ffffff;
-            font-family: Arial, sans-serif;
-            overflow: hidden;
-            user-select: none;
-            -webkit-user-select: none;
-            -webkit-touch-callout: none;
-        }
-        body {
-            display: flex;
-            flex-direction: column;
-        }
-        .header-bar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 8px 12px;
-            background: #1a1a1a;
-            border-bottom: 1px solid #333;
-            flex-shrink: 0;
-            z-index: 20;
-        }
-        .header-left {
-            display: flex;
-            align-items: center;
-        }
-        .header-bar img {
-            width: 28px;
-            height: 28px;
-            border-radius: 50%;
-            object-fit: cover;
-            margin-right: 8px;
-        }
-        .header-bar span {
-            font-size: 15px;
-            font-weight: bold;
-            color: #ffcc00;
-        }
-        .theater-btn {
-            background: #2b2b2b;
-            color: #ffcc00;
-            border: 1px solid #444;
-            border-radius: 6px;
-            padding: 5px 10px;
-            font-size: 12px;
-            font-weight: bold;
-            cursor: pointer;
-        }
-        .fs-top-logo {
-            display: none;
-            position: fixed;
-            top: 8px;
-            left: 10px;
-            z-index: 1000;
-            background: rgba(15, 15, 15, 0.72);
-            border: 1px solid rgba(255, 204, 0, 0.35);
-            border-radius: 999px;
-            padding: 4px 10px 4px 5px;
-            align-items: center;
-            gap: 6px;
-            pointer-events: none;
-        }
-        .fs-top-logo img {
-            width: 22px;
-            height: 22px;
-            border-radius: 50%;
-            object-fit: cover;
-        }
-        .fs-top-logo span {
-            font-size: 12px;
-            font-weight: bold;
-            color: #ffcc00;
-        }
-        .exit-theater-btn {
-            display: none;
-            background: #dc3545;
-            color: #ffffff;
-            border: none;
-            border-radius: 6px;
-            padding: 6px 10px;
-            font-size: 12px;
-            font-weight: bold;
-            cursor: pointer;
-            white-space: nowrap;
-            flex-shrink: 0;
-        }
-        body.theater-mode .header-bar {
-            display: none;
-        }
-        body.theater-mode .fs-top-logo {
-            display: flex;
-        }
-        body.theater-mode .exit-theater-btn {
-            display: inline-block;
-        }
-        body.theater-mode .server-bar {
-            position: fixed;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: rgba(12, 12, 12, 0.9);
-            border-top: 1px solid rgba(255, 255, 255, 0.14);
-            z-index: 1000;
-        }
-        .player-container {
-            position: relative;
-            width: 100%;
-            flex: 1;
-            min-height: 0;
-            background: #000;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            overflow: hidden;
-            transition: filter 0.2s ease;
-        }
-        body.theater-mode .player-container {
-            position: fixed;
-            inset: 0;
-            width: 100vw;
-            height: 100dvh;
-            z-index: 900;
-        }
-        iframe, video {
-            width: 100%;
-            height: 100%;
-            max-width: 100%;
-            max-height: 100%;
-            border: none;
-            object-fit: contain;
-        }
-        body.theater-mode iframe,
-        body.theater-mode video {
-            width: 100vw;
-            height: 100dvh;
-            max-width: 100vw;
-            max-height: 100dvh;
-        }
-        .watermark-moving {
-            position: absolute;
-            top: 15px;
-            left: 15px;
-            color: rgba(255, 255, 255, 0.28);
-            font-size: 12px;
-            font-weight: bold;
-            pointer-events: none;
-            z-index: 999;
-            transition: all 4.5s linear;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.9);
-            white-space: nowrap;
-        }
-        .watermark-corner {
-            position: absolute;
-            bottom: 44px;
-            right: 12px;
-            color: rgba(255, 204, 0, 0.26);
-            font-size: 11px;
-            font-weight: bold;
-            pointer-events: none;
-            z-index: 998;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.9);
-            white-space: nowrap;
-        }
-        .loading-box, .blocked-box {
-            text-align: center;
-            padding: 24px;
-            max-width: 420px;
-        }
-        .loading-box p {
-            color: #ffcc00;
-            font-size: 14px;
-            font-weight: bold;
-            margin: 0;
-        }
-        .blocked-box h2 {
-            color: #ff4d4d;
-            margin-bottom: 10px;
-            font-size: 20px;
-        }
-        .blocked-box p {
-            color: #cccccc;
-            font-size: 14px;
-            line-height: 1.5;
-            margin-bottom: 16px;
-        }
-        .retry-btn {
-            background: #ffcc00;
-            color: #000000;
-            border: none;
-            border-radius: 6px;
-            padding: 9px 18px;
-            font-size: 13px;
-            font-weight: bold;
-            cursor: pointer;
-        }
-        .server-bar {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 12px;
-            background: #141414;
-            border-top: 1px solid #2a2a2a;
-            overflow-x: auto;
-            flex-shrink: 0;
-            z-index: 20;
-        }
-        .server-bar-label {
-            font-size: 12px;
-            color: #aaaaaa;
-            white-space: nowrap;
-            font-weight: bold;
-        }
-        .server-list-wrap {
-            display: flex;
-            gap: 8px;
-            overflow-x: auto;
-            flex: 1;
-        }
-        .server-btn {
-            background: #242424;
-            color: #ffffff;
-            border: 1px solid #3c3c3c;
-            border-radius: 6px;
-            padding: 6px 12px;
-            font-size: 12px;
-            font-weight: bold;
-            white-space: nowrap;
-            cursor: pointer;
-        }
-        .server-btn.active {
-            background: #ffcc00;
-            color: #000000;
-            border-color: #ffcc00;
-        }
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kitsu Player</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #090b10;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+    .player-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 960px;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #000;
+    }
+    #watermark {
+      position: absolute;
+      top: 8%;
+      left: 6%;
+      pointer-events: none;
+      font-size: 12px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.34);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+      background: rgba(0, 0, 0, 0.22);
+      padding: 4px 8px;
+      border-radius: 6px;
+      z-index: 20;
+      transition: top 0.6s ease, left 0.6s ease;
+    }
+    #statusBox {
+      position: fixed;
+      inset: 0;
+      background: #090b10;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+      font-size: 15px;
+      z-index: 50;
+    }
+  </style>
 </head>
-<body oncontextmenu="return false;" ondragstart="return false;" onselectstart="return false;">
+<body>
+  <div id="statusBox">Verifying session &amp; token...</div>
+  <div class="player-wrap" id="playerWrap" style="display:none;">
+    <video id="videoPlayer" controls controlsList="nodownload" disablePictureInPicture playsinline></video>
+    <div id="watermark"></div>
+  </div>
 
-    <div class="header-bar" id="headerBar">
-        <div class="header-left">
-            <img src="https://i.ibb.co/2Yp3CDq9/file-000000006f2c8211b20c6bedc9f9ac12.png" alt="ZK Logo" onerror="this.style.display='none'">
-            <span>ZK Dubbing Studio</span>
-        </div>
-        <button type="button" class="theater-btn" id="enterTheaterBtn">⛶ Fullscreen</button>
-    </div>
+  <script>
+    const tg = window.Telegram?.WebApp;
+    tg?.ready();
+    tg?.expand();
 
-    <div class="fs-top-logo" id="fsTopLogo">
-        <img src="https://i.ibb.co/2Yp3CDq9/file-000000006f2c8211b20c6bedc9f9ac12.png" alt="ZK Logo" onerror="this.style.display='none'">
-        <span>ZK Dubbing Studio</span>
-    </div>
+    document.addEventListener("contextmenu", (e) => e.preventDefault());
 
-    <div class="player-container" id="playerContainer">
-        <div id="watermark" class="watermark-moving">ID: Loading...</div>
-        <div id="watermarkCorner" class="watermark-corner">ZK Protected</div>
-        <div class="loading-box" id="loadingBox">
-            <p>⏳ Episode verify aur load ho raha hai...</p>
-        </div>
-    </div>
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token");
+    const initData = tg?.initData || "";
 
-    <div class="server-bar" id="serverBar" style="display: none;">
-        <span class="server-bar-label">Servers:</span>
-        <div class="server-list-wrap" id="serverButtons"></div>
-        <button type="button" class="exit-theater-btn" id="exitTheaterBtn">✕ Exit</button>
-    </div>
+    function startWatermark(userInfo) {
+      const wm = document.getElementById("watermark");
+      const namePart = userInfo?.name || "Viewer";
+      const handlePart = userInfo?.username ? ` (${userInfo.username})` : "";
+      const idPart = userInfo?.id ? `ID:${userInfo.id}` : "";
 
-    <script>
-        const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-        if (tg) {
-            try { tg.ready(); } catch (_) {}
-            try { tg.expand(); } catch (_) {}
-        }
+      const positions = [
+        { top: "8%", left: "6%" },
+        { top: "14%", left: "58%" },
+        { top: "68%", left: "10%" },
+        { top: "62%", left: "54%" },
+      ];
+      let idx = 0;
 
-        const initData = tg && typeof tg.initData === 'string' ? tg.initData.trim() : '';
-        const tgUserId = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id
-            ? String(tg.initDataUnsafe.user.id).trim()
-            : '';
+      function tick() {
+        const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        wm.textContent = `${namePart}${handlePart} • ${idPart} • ${nowStr}`;
+        const pos = positions[idx % positions.length];
+        wm.style.top = pos.top;
+        wm.style.left = pos.left;
+        idx += 1;
+      }
 
-        const urlParams = new URLSearchParams(window.location.search);
-        const token = (urlParams.get('token') || '').trim();
-        const queryUserId = (urlParams.get('userId') || '').trim();
+      tick();
+      setInterval(tick, 4000);
+    }
 
-        const container = document.getElementById('playerContainer');
-        const watermark = document.getElementById('watermark');
-        const watermarkCorner = document.getElementById('watermarkCorner');
-        const loadingBox = document.getElementById('loadingBox');
-        const enterTheaterBtn = document.getElementById('enterTheaterBtn');
-        const exitTheaterBtn = document.getElementById('exitTheaterBtn');
-        const serverBar = document.getElementById('serverBar');
-        const serverButtons = document.getElementById('serverButtons');
+    (async () => {
+      const statusBox = document.getElementById("statusBox");
+      if (!initData || !token) {
+        statusBox.textContent = "Access denied: Open inside Telegram Mini App.";
+        return;
+      }
 
-        document.addEventListener('keydown', function(e) {
-            const k = (e.key || '').toLowerCase();
-            if (
-                e.key === 'F12' ||
-                (e.ctrlKey && e.shiftKey && ['i', 'j', 'c'].includes(k)) ||
-                (e.ctrlKey && ['u', 's', 'p'].includes(k))
-            ) {
-                e.preventDefault();
-                e.stopPropagation();
-            }
+      try {
+        const res = await fetch("/api/consume-watch-token", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Telegram-Init-Data": initData,
+          },
+          body: JSON.stringify({ token }),
         });
+        const data = await res.json();
 
-        function toggleMiniAppFullscreen(enable) {
-            if (enable) {
-                document.body.classList.add('theater-mode');
-                if (tg) {
-                    try { tg.expand(); } catch (_) {}
-                    try {
-                        if (typeof tg.requestFullscreen === 'function') tg.requestFullscreen();
-                    } catch (_) {}
-                }
-                try {
-                    if (screen.orientation && typeof screen.orientation.lock === 'function') {
-                        screen.orientation.lock('landscape').catch(() => {});
-                    }
-                } catch (_) {}
-            } else {
-                document.body.classList.remove('theater-mode');
-                if (tg) {
-                    try {
-                        if (typeof tg.exitFullscreen === 'function') tg.exitFullscreen();
-                    } catch (_) {}
-                }
-                try {
-                    if (screen.orientation && typeof screen.orientation.unlock === 'function') {
-                        screen.orientation.unlock();
-                    }
-                } catch (_) {}
-            }
+        if (!res.ok || !data.valid || !data.videoUrl) {
+          statusBox.textContent = data.error || "Invalid or expired watch token.";
+          return;
         }
 
-        enterTheaterBtn.addEventListener('click', () => toggleMiniAppFullscreen(true));
-        exitTheaterBtn.addEventListener('click', () => toggleMiniAppFullscreen(false));
+        const video = document.getElementById("videoPlayer");
+        video.src = data.videoUrl;
+        startWatermark(data.user);
 
-        function applyBackgroundBlur(shouldBlur) {
-            container.style.filter = shouldBlur ? "blur(36px)" : "none";
-        }
-
-        document.addEventListener("visibilitychange", () => applyBackgroundBlur(document.hidden));
-        window.addEventListener("blur", () => applyBackgroundBlur(true));
-        window.addEventListener("focus", () => applyBackgroundBlur(false));
-
-        function isStrictTelegramMiniApp() {
-            const w = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-            if (!w) return false;
-            const hasInitData = typeof w.initData === "string" && w.initData.trim().length > 0;
-            const hasUser = Boolean(w.initDataUnsafe && w.initDataUnsafe.user && w.initDataUnsafe.user.id);
-            const platform = typeof w.platform === "string" ? w.platform.toLowerCase() : "";
-            const validPlatforms = ["android", "ios", "tdesktop", "macos", "weba", "webk", "unigram"];
-            return hasInitData && hasUser && validPlatforms.includes(platform);
-        }
-
-        function clearMediaElements() {
-            if (loadingBox) loadingBox.style.display = 'none';
-            const existingMedia = container.querySelectorAll('iframe, video, .blocked-box');
-            existingMedia.forEach(el => el.remove());
-        }
-
-        function isEmbedUrl(url) {
-            const lower = url.toLowerCase();
-            return (
-                lower.includes('abyssplayer.com') ||
-                lower.includes('embed') ||
-                lower.includes('iframe') ||
-                lower.includes('filemoon') ||
-                lower.includes('vdohide') ||
-                lower.includes('ramnal') ||
-                lower.includes('/e/') ||
-                lower.includes('/v/')
-            );
-        }
-
-        function renderServerStream(videoUrl) {
-            clearMediaElements();
-            if (!videoUrl) {
-                showBlockedMessage(
-                    "❌ Video Not Found",
-                    "Database mein is episode ka video link nahi mila.",
-                    true
-                );
-                return;
-            }
-
-            if (isEmbedUrl(videoUrl)) {
-                const iframe = document.createElement('iframe');
-                iframe.src = videoUrl;
-                iframe.allow = "fullscreen; autoplay; encrypted-media; picture-in-picture";
-                iframe.allowFullscreen = true;
-                iframe.setAttribute("webkitallowfullscreen", "true");
-                iframe.setAttribute("mozallowfullscreen", "true");
-                container.appendChild(iframe);
-            } else {
-                const vid = document.createElement('video');
-                vid.id = 'videoPlayer';
-                vid.src = videoUrl;
-                vid.controls = true;
-                vid.autoplay = true;
-                vid.setAttribute("controlsList", "nodownload");
-                vid.setAttribute("disablePictureInPicture", "");
-                vid.setAttribute("playsinline", "");
-                vid.setAttribute("webkit-playsinline", "");
-                container.appendChild(vid);
-            }
-        }
-
-        function parseFallbackServers(rawValue) {
-            if (!rawValue) return [];
-            if (Array.isArray(rawValue)) {
-                return rawValue
-                    .map((item, idx) => {
-                        if (typeof item === 'string' && item.trim()) {
-                            return { name: `Server ${idx + 1}`, url: item.trim() };
-                        }
-                        if (item && typeof item === 'object' && item.url) {
-                            return { name: item.name || `Server ${idx + 1}`, url: String(item.url).trim() };
-                        }
-                        return null;
-                    })
-                    .filter(Boolean);
-            }
-            if (typeof rawValue === 'string') {
-                const trimmed = rawValue.trim();
-                if (trimmed.startsWith('[')) {
-                    try {
-                        const parsed = JSON.parse(trimmed);
-                        if (Array.isArray(parsed)) return parseFallbackServers(parsed);
-                    } catch (_) {}
-                }
-                if (trimmed) return [{ name: "Server 1", url: trimmed }];
-            }
-            return [];
-        }
-
-        function renderServerSelector(servers, activeIndex = 0) {
-            serverButtons.innerHTML = '';
-            if (!Array.isArray(servers) || servers.length === 0) {
-                serverBar.style.display = 'none';
-                return;
-            }
-
-            serverBar.style.display = 'flex';
-            servers.forEach((srv, idx) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'server-btn' + (idx === activeIndex ? ' active' : '');
-                btn.textContent = srv.name || `Server ${idx + 1}`;
-                btn.addEventListener('click', () => {
-                    document.querySelectorAll('.server-btn').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                    renderServerStream(srv.url);
-                });
-                serverButtons.appendChild(btn);
-            });
-        }
-
-        function showBlockedMessage(titleText, descText, showRetry = false) {
-            watermark.style.display = 'none';
-            watermarkCorner.style.display = 'none';
-            enterTheaterBtn.style.display = 'none';
-            serverBar.style.display = 'none';
-            clearMediaElements();
-
-            const box = document.createElement('div');
-            box.className = 'blocked-box';
-
-            const h2 = document.createElement('h2');
-            h2.textContent = titleText;
-
-            const p = document.createElement('p');
-            p.textContent = descText;
-
-            box.appendChild(h2);
-            box.appendChild(p);
-
-            if (showRetry) {
-                const retryBtn = document.createElement('button');
-                retryBtn.type = 'button';
-                retryBtn.className = 'retry-btn';
-                retryBtn.textContent = '🔄 Dobara Load Karein';
-                retryBtn.addEventListener('click', () => window.location.reload());
-                box.appendChild(retryBtn);
-            }
-
-            container.appendChild(box);
-        }
-
-        function runTokenVerification() {
-            if (!isStrictTelegramMiniApp()) {
-                showBlockedMessage(
-                    "🚫 Chrome / Browser Bilkul Block Hai",
-                    "Yeh watch link sirf Telegram Mini App ke andar hi open hogi. Chrome ya kisi aur browser mein bilkul nahi chalegi.",
-                    false
-                );
-                return;
-            }
-
-            const activeUserId = tgUserId || queryUserId;
-
-            if (!token) {
-                showBlockedMessage(
-                    "⚠️ Invalid or Expired Link",
-                    "Link valid nahi hai ya expire ho chuka hai.",
-                    false
-                );
-                return;
-            }
-
-            if (!activeUserId) {
-                showBlockedMessage(
-                    "🚫 Access Denied",
-                    "Telegram user verify nahi ho paaya.",
-                    false
-                );
-                return;
-            }
-
-            const verifyUrl = `/api/verify-token?token=${encodeURIComponent(token)}&userId=${encodeURIComponent(activeUserId)}`;
-            const controller = new AbortController();
-            const timer = setTimeout(() => {
-                controller.abort();
-                showBlockedMessage(
-                    "⏳ Loading Timeout",
-                    "Server se response aane mein zyada time lag raha hai. Niche button se dobara try karein.",
-                    true
-                );
-            }, 12000);
-
-            fetch(verifyUrl, {
-                headers: { "X-Telegram-Init-Data": initData },
-                signal: controller.signal
-            })
-                .then(res => {
-                    clearTimeout(timer);
-                    return res.json();
-                })
-                .then(data => {
-                    if (data.success) {
-                        const userId = data.userId || activeUserId || "Protected";
-                        watermark.textContent = `ID: ${userId} | ZK Dubbing`;
-                        watermarkCorner.textContent = `UID: ${userId}`;
-
-                        let serverList = Array.isArray(data.servers) && data.servers.length > 0
-                            ? data.servers
-                            : parseFallbackServers(data.videoUrl);
-
-                        renderServerSelector(serverList, 0);
-                        renderServerStream(serverList.length > 0 ? serverList[0].url : "");
-
-                        function moveWatermark() {
-                            const containerWidth = container.clientWidth - 170;
-                            const containerHeight = container.clientHeight - 45;
-                            const randomX = Math.floor(Math.random() * Math.max(10, containerWidth));
-                            const randomY = Math.floor(Math.random() * Math.max(10, containerHeight));
-                            watermark.style.left = `${Math.max(10, randomX)}px`;
-                            watermark.style.top = `${Math.max(10, randomY)}px`;
-                        }
-
-                        moveWatermark();
-                        setInterval(moveWatermark, 4500);
-                    } else {
-                        showBlockedMessage(
-                            "❌ Access Blocked",
-                            data.message || "Link expire ho chuka hai ya verify nahi ho paaya.",
-                            false
-                        );
-                    }
-                })
-                .catch(err => {
-                    clearTimeout(timer);
-                    if (err.name === "AbortError") return;
-                    showBlockedMessage(
-                        "❌ Server Error",
-                        "Video verify karne mein server error aaya hai.",
-                        true
-                    );
-                });
-        }
-
-        if (document.readyState === "loading") {
-            document.addEventListener("DOMContentLoaded", runTokenVerification);
-        } else {
-            runTokenVerification();
-        }
-    </script>
+        statusBox.style.display = "none";
+        document.getElementById("playerWrap").style.display = "block";
+        video.play().catch(() => {});
+      } catch (e) {
+        statusBox.textContent = "Network error while loading stream.";
+      }
+    })();
+  </script>
 </body>
 </html>
- 
