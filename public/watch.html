@@ -3,144 +3,289 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kitsu Player</title>
+  <title>ZK Dubbing Studio — Kitsu Player</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: #090b10;
+      background: #0b0d12;
       color: #f3f4f6;
       font-family: system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      min-height: 100vh;
-      overflow: hidden;
-      user-select: none;
+      padding: 12px;
     }
     .player-wrap {
-      position: relative;
       width: 100%;
-      max-width: 960px;
-      aspect-ratio: 16 / 9;
-      background: #000;
+      max-width: 900px;
+      background: #131722;
+      border: 1px solid #232a3b;
       border-radius: 12px;
       overflow: hidden;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
     }
-    video {
+    .screen-box {
+      position: relative;
       width: 100%;
-      height: 100%;
-      display: block;
+      aspect-ratio: 16 / 9;
       background: #000;
     }
-    #watermark {
-      position: absolute;
-      top: 8%;
-      left: 6%;
-      pointer-events: none;
-      font-size: 12px;
-      font-weight: 600;
-      color: rgba(255, 255, 255, 0.34);
-      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
-      background: rgba(0, 0, 0, 0.22);
-      padding: 4px 8px;
-      border-radius: 6px;
-      z-index: 20;
-      transition: top 0.6s ease, left 0.6s ease;
+    .screen-box iframe,
+    .screen-box video {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: none;
     }
-    #statusBox {
-      position: fixed;
+    .status-overlay {
+      position: absolute;
       inset: 0;
-      background: #090b10;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      text-align: center;
       padding: 20px;
-      font-size: 15px;
-      z-index: 50;
+      text-align: center;
+      background: #05070c;
+      gap: 10px;
+    }
+    .error-text {
+      color: #f87171;
+      font-size: 14px;
+      line-height: 1.45;
+      max-width: 520px;
+      word-break: break-word;
+    }
+    .controls {
+      padding: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #10141e;
+    }
+    .servers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .srv-btn {
+      background: #1e2536;
+      color: #e5e7eb;
+      border: 1px solid #2f3952;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .srv-btn.active {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #fff;
+      font-weight: 600;
+    }
+    .meta {
+      font-size: 12px;
+      color: #9ca3af;
     }
   </style>
 </head>
 <body>
-  <div id="statusBox">Verifying session &amp; token...</div>
-  <div class="player-wrap" id="playerWrap" style="display:none;">
-    <video id="videoPlayer" controls controlsList="nodownload" disablePictureInPicture playsinline></video>
-    <div id="watermark"></div>
+  <div class="player-wrap">
+    <div class="screen-box">
+      <iframe
+        id="embedFrame"
+        allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+        allowfullscreen
+        referrerpolicy="no-referrer-when-downgrade"
+      ></iframe>
+      <video id="videoPlayer" controls playsinline preload="metadata"></video>
+      <div id="statusBox" class="status-overlay">
+        <div id="statusText">Loading stream...</div>
+      </div>
+    </div>
+    <div class="controls">
+      <div id="serverButtons" class="servers"></div>
+      <div id="epInfo" class="meta"></div>
+    </div>
   </div>
 
   <script>
-    const tg = window.Telegram?.WebApp;
-    tg?.ready();
-    tg?.expand();
-
-    document.addEventListener("contextmenu", (e) => e.preventDefault());
-
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("token");
-    const initData = tg?.initData || "";
-
-    function startWatermark(userInfo) {
-      const wm = document.getElementById("watermark");
-      const namePart = userInfo?.name || "Viewer";
-      const handlePart = userInfo?.username ? ` (${userInfo.username})` : "";
-      const idPart = userInfo?.id ? `ID:${userInfo.id}` : "";
-
-      const positions = [
-        { top: "8%", left: "6%" },
-        { top: "14%", left: "58%" },
-        { top: "68%", left: "10%" },
-        { top: "62%", left: "54%" },
-      ];
-      let idx = 0;
-
-      function tick() {
-        const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-        wm.textContent = `${namePart}${handlePart} • ${idPart} • ${nowStr}`;
-        const pos = positions[idx % positions.length];
-        wm.style.top = pos.top;
-        wm.style.left = pos.left;
-        idx += 1;
-      }
-
-      tick();
-      setInterval(tick, 4000);
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+      tg.ready();
+      tg.expand();
     }
 
-    (async () => {
-      const statusBox = document.getElementById("statusBox");
-      if (!initData || !token) {
-        statusBox.textContent = "Access denied: Open inside Telegram Mini App.";
+    const params = new URLSearchParams(window.location.search);
+    const token = (params.get("token") || "").trim();
+    const userId = (params.get("userId") || "").trim();
+    const initData = tg && tg.initData ? tg.initData : "";
+
+    const embedFrame = document.getElementById("embedFrame");
+    const videoPlayer = document.getElementById("videoPlayer");
+    const statusBox = document.getElementById("statusBox");
+    const statusText = document.getElementById("statusText");
+    const serverButtons = document.getElementById("serverButtons");
+    const epInfo = document.getElementById("epInfo");
+
+    let hlsInstance = null;
+    let serversList = [];
+
+    function showStatus(msg, isError = false) {
+      statusBox.style.display = "flex";
+      statusText.className = isError ? "error-text" : "";
+      statusText.textContent = msg;
+    }
+
+    function hideStatus() {
+      statusBox.style.display = "none";
+    }
+
+    function isDirectVideo(url) {
+      const clean = String(url || "").split("?")[0].toLowerCase();
+      return clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".webm");
+    }
+
+    function cleanupVideo() {
+      if (hlsInstance) {
+        hlsInstance.destroy();
+        hlsInstance = null;
+      }
+      videoPlayer.pause();
+      videoPlayer.removeAttribute("src");
+      videoPlayer.load();
+      videoPlayer.style.display = "none";
+    }
+
+    function playServer(index) {
+      const srv = serversList[index];
+      if (!srv || !srv.url) {
+        showStatus("Selected server ka URL khali hai.", true);
+        return;
+      }
+
+      document.querySelectorAll(".srv-btn").forEach((btn, idx) => {
+        btn.classList.toggle("active", idx === index);
+      });
+
+      const streamUrl = srv.url.trim();
+      showStatus(`Loading ${srv.name || "Server " + (index + 1)}...`, false);
+
+      if (isDirectVideo(streamUrl)) {
+        embedFrame.style.display = "none";
+        embedFrame.src = "";
+        videoPlayer.style.display = "block";
+
+        if (streamUrl.toLowerCase().includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
+          cleanupVideo();
+          videoPlayer.style.display = "block";
+          hlsInstance = new window.Hls();
+          hlsInstance.loadSource(streamUrl);
+          hlsInstance.attachMedia(videoPlayer);
+          hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, () => {
+            hideStatus();
+            videoPlayer.play().catch(() => {});
+          });
+          hlsInstance.on(window.Hls.Events.ERROR, (_, data) => {
+            if (data && data.fatal) {
+              showStatus(`HLS stream error (${data.details || "network"}): ${streamUrl}`, true);
+            }
+          });
+        } else {
+          cleanupVideo();
+          videoPlayer.style.display = "block";
+          videoPlayer.src = streamUrl;
+          videoPlayer.oncanplay = () => hideStatus();
+          videoPlayer.onerror = () => {
+            showStatus(`Video load nahi ho paaya: ${streamUrl}`, true);
+          };
+          videoPlayer.load();
+        }
+      } else {
+        cleanupVideo();
+        embedFrame.style.display = "block";
+        embedFrame.onload = () => {
+          setTimeout(() => hideStatus(), 400);
+        };
+        embedFrame.onerror = () => {
+          showStatus(`Embed player load nahi ho paaya: ${streamUrl}`, true);
+        };
+        embedFrame.src = streamUrl;
+      }
+    }
+
+    function renderServers(servers, fallbackUrl) {
+      if (Array.isArray(servers) && servers.length > 0) {
+        serversList = servers;
+      } else if (fallbackUrl) {
+        serversList = [{ name: "Server 1", url: fallbackUrl }];
+      } else {
+        serversList = [];
+      }
+
+      serverButtons.innerHTML = "";
+      if (serversList.length === 0) {
+        showStatus("Is episode ke liye koi stream URL set nahi hai.", true);
+        return;
+      }
+
+      serversList.forEach((srv, idx) => {
+        const btn = document.createElement("button");
+        btn.className = "srv-btn";
+        btn.type = "button";
+        btn.textContent = srv.name || `Server ${idx + 1}`;
+        btn.onclick = () => playServer(idx);
+        serverButtons.appendChild(btn);
+      });
+
+      playServer(0);
+    }
+
+    async function initPlayer() {
+      if (!token) {
+        showStatus("Token missing hai. Kripya bot se naya link open karein.", true);
         return;
       }
 
       try {
-        const res = await fetch("/api/consume-watch-token", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Telegram-Init-Data": initData,
-          },
-          body: JSON.stringify({ token }),
-        });
-        const data = await res.json();
+        const query = new URLSearchParams({ token });
+        if (userId) query.set("userId", userId);
 
-        if (!res.ok || !data.valid || !data.videoUrl) {
-          statusBox.textContent = data.error || "Invalid or expired watch token.";
+        const headers = {};
+        if (initData) {
+          headers["x-telegram-init-data"] = initData;
+        }
+
+        const resp = await fetch(`/api/verify-token?${query.toString()}`, { headers });
+        const rawText = await resp.text();
+        let data = null;
+
+        try {
+          data = JSON.parse(rawText);
+        } catch (_) {
+          showStatus(`Server invalid response (${resp.status}): ${rawText.slice(0, 140)}`, true);
           return;
         }
 
-        const video = document.getElementById("videoPlayer");
-        video.src = data.videoUrl;
-        startWatermark(data.user);
+        if (!resp.ok || !data || !data.success) {
+          showStatus(data && data.message ? data.message : `Token verification failed (${resp.status})`, true);
+          return;
+        }
 
-        statusBox.style.display = "none";
-        document.getElementById("playerWrap").style.display = "block";
-        video.play().catch(() => {});
-      } catch (e) {
-        statusBox.textContent = "Network error while loading stream.";
+        epInfo.textContent = `Episode ID: ${data.episodeId || ""}`;
+        renderServers(data.servers, data.videoUrl);
+      } catch (err) {
+        showStatus(`Network error while verifying stream token: ${err.message}`, true);
       }
-    })();
+    }
+
+    initPlayer();
   </script>
 </body>
 </html>
